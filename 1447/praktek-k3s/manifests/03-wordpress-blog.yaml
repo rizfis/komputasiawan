@@ -1,0 +1,124 @@
+# =========================================================================
+# 1. NAMESPACE: Ruang lingkup isolasi untuk WordPress Blog
+# =========================================================================
+apiVersion: v1                        # Versi API inti Kubernetes
+kind: Namespace                       # Jenis resource: Namespace
+metadata:                             # Metadata identitas
+  name: wordpress-blogpercobaan       # Nama namespace: 'wordpress-blogpercobaan'
+---
+# =========================================================================
+# 2. SECRET: Menyimpan password database blog secara terpisah
+# =========================================================================
+apiVersion: v1                        # Versi API inti Kubernetes
+kind: Secret                          # Jenis resource: Secret
+metadata:                             # Metadata Secret
+  name: wordpress-db-secret-blogpercobaan # Nama Secret
+  namespace: wordpress-blogpercobaan  # Berada di namespace 'wordpress-blogpercobaan'
+type: Opaque                          # Tipe Secret standar (key-value bebas)
+stringData:                           # Data teks biasa (otomatis di-encode base64)
+  mariadb-password: "StrongBlogPassword123!" # Password user DB untuk blog
+---
+# =========================================================================
+# 3. PVC: Penyimpanan permanen untuk file/attachment WordPress Blog
+# =========================================================================
+apiVersion: v1                        # Versi API inti Kubernetes
+kind: PersistentVolumeClaim           # Jenis resource: PVC
+metadata:                             # Metadata PVC
+  name: wordpress-pvc-blogpercobaan   # Nama PVC
+  namespace: wordpress-blogpercobaan  # Berada di namespace 'wordpress-blogpercobaan'
+spec:                                 # Spesifikasi PVC
+  accessModes:                        # Mode akses disk
+    - ReadWriteOnce                   # Bisa dibaca/tulis oleh 1 node
+  storageClassName: "local-path"      # Menggunakan StorageClass bawaan K3s
+  resources:                          # Kebutuhan kapasitas
+    requests:                         # Permintaan ukuran disk
+      storage: 5Gi                    # Kapasitas 5 GiB
+---
+# =========================================================================
+# 4. DEPLOYMENT & SERVICE WORDPRESS BLOG (TERHUBUNG KE SHARED MARIADB)
+# =========================================================================
+apiVersion: apps/v1                   # Versi API workload apps
+kind: Deployment                      # Jenis resource: Deployment
+metadata:                             # Metadata Deployment
+  name: wordpress-blogpercobaan       # Nama Deployment
+  namespace: wordpress-blogpercobaan  # Berada di namespace 'wordpress-blogpercobaan'
+  labels:                             # Label Deployment
+    app: wordpress-blogpercobaan      # Label: app=wordpress-blogpercobaan
+spec:                                 # Spesifikasi Deployment
+  selector:                           # Pemilih Pod yang dikelola
+    matchLabels:                      # Mencocokkan label Pod
+      app: wordpress-blogpercobaan    # Target label Pod
+  template:                           # Template Pod
+    metadata:                         # Metadata Pod
+      labels:                         # Label Pod
+        app: wordpress-blogpercobaan  # Label: app=wordpress-blogpercobaan
+    spec:                             # Spesifikasi container
+      containers:                     # Daftar container
+        - name: wordpress             # Nama container
+          image: wordpress:latest     # Image resmi WordPress (Apache + PHP)
+          resources:                  # Batasan CPU & RAM
+            requests:                 # Minimum resource
+              memory: "128Mi"         # 128 MiB RAM
+              cpu: "100m"             # 0.1 core CPU
+            limits:                   # Maksimum resource
+              memory: "256Mi"         # 256 MiB RAM
+              cpu: "250m"             # 0.25 core CPU
+          env:                        # Variabel koneksi database (lintas namespace)
+            - name: WORDPRESS_DB_HOST # FQDN Service MariaDB di namespace 'wp-wppercobaan'
+              value: "mariadb-svc-wppercobaan.wp-wppercobaan.svc.cluster.local:3306"
+            - name: WORDPRESS_DB_USER # Username database khusus blog
+              value: "wp_user_blogpercobaan" # Nama user
+            - name: WORDPRESS_DB_PASSWORD # Password database dari Secret
+              valueFrom:              # Ambil nilai dari Secret
+                secretKeyRef:         # Referensi Secret
+                  name: wordpress-db-secret-blogpercobaan # Nama Secret
+                  key: mariadb-password                   # Key di dalam Secret
+            - name: WORDPRESS_DB_NAME # Nama database blog
+              value: "wp_db_blogpercobaan" # Nama database
+          ports:                      # Port container
+            - containerPort: 80       # Port HTTP Apache
+              name: wordpress         # Nama port
+          volumeMounts:               # Pasang disk PVC ke container
+            - name: wordpress-data    # Nama volume
+              mountPath: /var/www/html # Direktori root web WordPress
+      volumes:                        # Definisi volume Pod
+        - name: wordpress-data        # Nama volume (cocok dengan volumeMounts)
+          persistentVolumeClaim:      # Menggunakan PVC
+            claimName: wordpress-pvc-blogpercobaan # Nama PVC
+---
+apiVersion: v1                        # Versi API inti Kubernetes
+kind: Service                         # Jenis resource: Service internal
+metadata:                             # Metadata Service
+  name: wordpress-svc-blogpercobaan   # Nama Service
+  namespace: wordpress-blogpercobaan  # Berada di namespace 'wordpress-blogpercobaan'
+  labels:                             # Label Service
+    app: wordpress-blogpercobaan      # Label: app=wordpress-blogpercobaan
+spec:                                 # Spesifikasi Service
+  type: ClusterIP                     # Hanya diakses internal cluster / lewat Ingress
+  ports:                              # Port yang dibuka
+    - port: 80                        # Port Service
+      targetPort: 80                  # Port tujuan di container
+  selector:                           # Mengarahkan trafik ke Pod berlabel berikut
+    app: wordpress-blogpercobaan      # Target Pod WordPress Blog
+---
+# =========================================================================
+# 5. INGRESS: Mengekspos WordPress Blog ke blog.percobaan.ac.id via Traefik
+# =========================================================================
+apiVersion: networking.k8s.io/v1      # Versi API resmi Kubernetes untuk Ingress
+kind: Ingress                         # Jenis resource: Ingress
+metadata:                             # Metadata Ingress
+  name: wordpress-ingress-blogpercobaan # Nama Ingress
+  namespace: wordpress-blogpercobaan  # Berada di namespace 'wordpress-blogpercobaan'
+spec:                                 # Spesifikasi routing Ingress
+  ingressClassName: traefik           # Menggunakan Traefik Ingress bawaan K3s
+  rules:                              # Aturan routing HTTP
+    - host: blog.percobaan.ac.id      # Domain tujuan yang ditangani
+      http:                           # Protokol HTTP
+        paths:                        # Daftar path URL
+          - path: /                   # Semua path mulai dari root '/'
+            pathType: Prefix          # Cocokkan berdasarkan awalan path
+            backend:                  # Tujuan trafik di dalam cluster
+              service:                # Arahkan ke Service
+                name: wordpress-svc-blogpercobaan # Nama Service WordPress Blog
+                port:                 # Port Service tujuan
+                  number: 80          # Port 80

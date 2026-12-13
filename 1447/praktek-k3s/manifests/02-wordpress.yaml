@@ -1,0 +1,208 @@
+# =========================================================================
+# 1. NAMESPACE: Ruang lingkup isolasi untuk WordPress & MariaDB dedicated
+# =========================================================================
+apiVersion: v1                        # Versi API inti Kubernetes
+kind: Namespace                       # Jenis resource: Namespace
+metadata:                             # Metadata identitas
+  name: wp-wppercobaan                # Nama namespace: 'wp-wppercobaan'
+---
+# =========================================================================
+# 2. SECRET: Menyimpan kredensial password database secara terpisah
+# =========================================================================
+apiVersion: v1                        # Versi API inti Kubernetes
+kind: Secret                          # Jenis resource: Secret
+metadata:                             # Metadata Secret
+  name: mariadb-secret-wppercobaan    # Nama Secret
+  namespace: wp-wppercobaan           # Berada di namespace 'wp-wppercobaan'
+type: Opaque                          # Tipe Secret standar (key-value bebas)
+stringData:                           # Data teks biasa (otomatis di-encode base64 oleh K3s)
+  mariadb-root-password: "StrongRootPassword123!" # Password root MariaDB
+  mariadb-password: "StrongPassword123!"          # Password user WordPress
+---
+# =========================================================================
+# 3. PVC (PersistentVolumeClaim): Permintaan disk permanen untuk MariaDB & WP
+# =========================================================================
+apiVersion: v1                        # Versi API inti Kubernetes
+kind: PersistentVolumeClaim           # Jenis resource: PVC untuk data MariaDB
+metadata:                             # Metadata PVC
+  name: mariadb-pvc-wppercobaan       # Nama PVC MariaDB
+  namespace: wp-wppercobaan           # Berada di namespace 'wp-wppercobaan'
+spec:                                 # Spesifikasi PVC
+  accessModes:                        # Mode akses disk
+    - ReadWriteOnce                   # Bisa dibaca/tulis oleh 1 node
+  storageClassName: "local-path"      # Menggunakan StorageClass bawaan K3s
+  resources:                          # Kebutuhan kapasitas
+    requests:                         # Permintaan ukuran disk
+      storage: 5Gi                    # Kapasitas 5 GiB
+---
+apiVersion: v1                        # Versi API inti Kubernetes
+kind: PersistentVolumeClaim           # Jenis resource: PVC untuk file WordPress (/var/www/html)
+metadata:                             # Metadata PVC
+  name: wp-pvc-wppercobaan            # Nama PVC WordPress
+  namespace: wp-wppercobaan           # Berada di namespace 'wp-wppercobaan'
+spec:                                 # Spesifikasi PVC
+  accessModes:                        # Mode akses disk
+    - ReadWriteOnce                   # Bisa dibaca/tulis oleh 1 node
+  storageClassName: "local-path"      # Menggunakan StorageClass bawaan K3s
+  resources:                          # Kebutuhan kapasitas
+    requests:                         # Permintaan ukuran disk
+      storage: 5Gi                    # Kapasitas 5 GiB
+---
+# =========================================================================
+# 4. DEPLOYMENT & SERVICE MARIADB DEDICATED
+# =========================================================================
+apiVersion: apps/v1                   # Versi API workload apps
+kind: Deployment                      # Jenis resource: Deployment
+metadata:                             # Metadata Deployment
+  name: mariadb-wppercobaan           # Nama Deployment MariaDB
+  namespace: wp-wppercobaan           # Berada di namespace 'wp-wppercobaan'
+  labels:                             # Label Deployment
+    app: mariadb-wppercobaan          # Label: app=mariadb-wppercobaan
+spec:                                 # Spesifikasi Deployment
+  selector:                           # Pemilih Pod yang dikelola
+    matchLabels:                      # Mencocokkan label Pod
+      app: mariadb-wppercobaan        # Target label Pod
+  strategy:                           # Strategi pembaruan Pod
+    type: Recreate                    # Hentikan Pod lama dulu sebelum buat baru (aman untuk DB)
+  template:                           # Template Pod
+    metadata:                         # Metadata Pod
+      labels:                         # Label Pod
+        app: mariadb-wppercobaan      # Label: app=mariadb-wppercobaan
+    spec:                             # Spesifikasi container
+      containers:                     # Daftar container
+        - name: mariadb               # Nama container
+          image: mariadb:10.11        # Image MariaDB versi 10.11
+          resources:                  # Batasan CPU & RAM
+            requests:                 # Minimum resource
+              memory: "128Mi"         # 128 MiB RAM
+              cpu: "100m"             # 0.1 core CPU
+            limits:                   # Maksimum resource
+              memory: "256Mi"         # 256 MiB RAM
+              cpu: "250m"             # 0.25 core CPU
+          env:                        # Variabel lingkungan MariaDB
+            - name: MARIADB_ROOT_PASSWORD # Password root dari Secret
+              valueFrom:              # Ambil nilai dari Secret
+                secretKeyRef:         # Referensi Secret
+                  name: mariadb-secret-wppercobaan # Nama Secret
+                  key: mariadb-root-password       # Key di dalam Secret
+            - name: MARIADB_DATABASE  # Database awal yang dibuat otomatis
+              value: "wp_db_wppercobaan" # Nama database
+            - name: MARIADB_USER      # User database khusus WordPress
+              value: "wp_user_wppercobaan" # Nama user
+            - name: MARIADB_PASSWORD  # Password user dari Secret
+              valueFrom:              # Ambil nilai dari Secret
+                secretKeyRef:         # Referensi Secret
+                  name: mariadb-secret-wppercobaan # Nama Secret
+                  key: mariadb-password            # Key di dalam Secret
+          ports:                      # Port container
+            - containerPort: 3306     # Port standar MariaDB
+              name: mariadb           # Nama port
+          volumeMounts:               # Pasang disk PVC ke container
+            - name: mariadb-data      # Nama volume
+              mountPath: /var/lib/mysql # Lokasi data MariaDB
+      volumes:                        # Definisi volume Pod
+        - name: mariadb-data          # Nama volume (cocok dengan volumeMounts)
+          persistentVolumeClaim:      # Menggunakan PVC
+            claimName: mariadb-pvc-wppercobaan # Nama PVC MariaDB
+---
+apiVersion: v1                        # Versi API inti Kubernetes
+kind: Service                         # Jenis resource: Service internal untuk MariaDB
+metadata:                             # Metadata Service
+  name: mariadb-svc-wppercobaan       # Nama Service (dipakai sebagai host DB)
+  namespace: wp-wppercobaan           # Berada di namespace 'wp-wppercobaan'
+  labels:                             # Label Service
+    app: mariadb-wppercobaan          # Label: app=mariadb-wppercobaan
+spec:                                 # Spesifikasi Service
+  ports:                              # Port yang dibuka
+    - port: 3306                      # Port 3306
+  selector:                           # Mengarahkan trafik ke Pod berlabel berikut
+    app: mariadb-wppercobaan          # Target Pod MariaDB
+---
+# =========================================================================
+# 5. DEPLOYMENT & SERVICE WORDPRESS
+# =========================================================================
+apiVersion: apps/v1                   # Versi API workload apps
+kind: Deployment                      # Jenis resource: Deployment
+metadata:                             # Metadata Deployment
+  name: wp-wppercobaan                # Nama Deployment WordPress
+  namespace: wp-wppercobaan           # Berada di namespace 'wp-wppercobaan'
+  labels:                             # Label Deployment
+    app: wp-wppercobaan               # Label: app=wp-wppercobaan
+spec:                                 # Spesifikasi Deployment
+  selector:                           # Pemilih Pod yang dikelola
+    matchLabels:                      # Mencocokkan label Pod
+      app: wp-wppercobaan             # Target label Pod
+  template:                           # Template Pod
+    metadata:                         # Metadata Pod
+      labels:                         # Label Pod
+        app: wp-wppercobaan           # Label: app=wp-wppercobaan
+    spec:                             # Spesifikasi container
+      containers:                     # Daftar container
+        - name: wp                    # Nama container
+          image: wordpress:latest     # Image resmi WordPress (Apache + PHP)
+          resources:                  # Batasan CPU & RAM
+            requests:                 # Minimum resource (dipakai juga oleh HPA)
+              memory: "128Mi"         # 128 MiB RAM
+              cpu: "100m"             # 0.1 core CPU
+            limits:                   # Maksimum resource
+              memory: "256Mi"         # 256 MiB RAM
+              cpu: "250m"             # 0.25 core CPU
+          env:                        # Variabel koneksi database WordPress
+            - name: WORDPRESS_DB_HOST # Alamat host & port MariaDB
+              value: mariadb-svc-wppercobaan:3306 # Nama Service MariaDB lokal
+            - name: WORDPRESS_DB_USER # Username database
+              value: "wp_user_wppercobaan" # Nama user
+            - name: WORDPRESS_DB_PASSWORD # Password database dari Secret
+              valueFrom:              # Ambil nilai dari Secret
+                secretKeyRef:         # Referensi Secret
+                  name: mariadb-secret-wppercobaan # Nama Secret
+                  key: mariadb-password            # Key di dalam Secret
+            - name: WORDPRESS_DB_NAME # Nama database WordPress
+              value: "wp_db_wppercobaan" # Nama database
+          ports:                      # Port container
+            - containerPort: 80       # Port HTTP Apache
+              name: wp                # Nama port
+          volumeMounts:               # Pasang disk PVC ke container
+            - name: wp-data           # Nama volume
+              mountPath: /var/www/html # Direktori root web WordPress
+      volumes:                        # Definisi volume Pod
+        - name: wp-data               # Nama volume (cocok dengan volumeMounts)
+          persistentVolumeClaim:      # Menggunakan PVC
+            claimName: wp-pvc-wppercobaan # Nama PVC WordPress
+---
+apiVersion: v1                        # Versi API inti Kubernetes
+kind: Service                         # Jenis resource: Service internal WordPress
+metadata:                             # Metadata Service
+  name: wp-svc-wppercobaan            # Nama Service WordPress
+  namespace: wp-wppercobaan           # Berada di namespace 'wp-wppercobaan'
+  labels:                             # Label Service
+    app: wp-wppercobaan               # Label: app=wp-wppercobaan
+spec:                                 # Spesifikasi Service
+  type: ClusterIP                     # Hanya diakses internal cluster / lewat Ingress
+  ports:                              # Port yang dibuka
+    - port: 80                        # Port Service
+      targetPort: 80                  # Port tujuan di container
+  selector:                           # Mengarahkan trafik ke Pod berlabel berikut
+    app: wp-wppercobaan               # Target Pod WordPress
+---
+# =========================================================================
+# 6. INGRESS: Mengekspos WordPress ke domain wp.percobaan.ac.id via Traefik
+# =========================================================================
+apiVersion: networking.k8s.io/v1      # Versi API resmi Kubernetes untuk Ingress
+kind: Ingress                         # Jenis resource: Ingress
+metadata:                             # Metadata Ingress
+  name: wp-ingress-wppercobaan        # Nama Ingress
+  namespace: wp-wppercobaan           # Berada di namespace 'wp-wppercobaan'
+spec:                                 # Spesifikasi routing Ingress
+  ingressClassName: traefik           # Menggunakan Traefik Ingress bawaan K3s
+  rules:                              # Aturan routing HTTP
+    - host: wp.percobaan.ac.id        # Domain tujuan yang ditangani
+      http:                           # Protokol HTTP
+        paths:                        # Daftar path URL
+          - path: /                   # Semua path mulai dari root '/'
+            pathType: Prefix          # Cocokkan berdasarkan awalan path
+            backend:                  # Tujuan trafik di dalam cluster
+              service:                # Arahkan ke Service
+                name: wp-svc-wppercobaan # Nama Service WordPress
+                port:                 # Port Service tujuan
+                  number: 80          # Port 80

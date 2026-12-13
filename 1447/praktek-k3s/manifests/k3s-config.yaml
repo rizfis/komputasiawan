@@ -1,0 +1,20 @@
+# =========================================================================
+# KONFIGURASI K3S SERVER LOKAL (/etc/rancher/k3s/config.yaml)
+# =========================================================================
+# File ini dibaca otomatis oleh service K3s saat startup.
+# Komponen bawaan K3s (Traefik Ingress, ServiceLB, dan local-path storage)
+# dibiarkan aktif secara default.
+
+# Mengatur hak akses file kubeconfig (/etc/rancher/k3s/k3s.yaml) menjadi 0644
+# agar user biasa (non-root) dapat membaca dan menjalankan kubectl tanpa sudo.
+write-kubeconfig-mode: "0644"
+
+# Argumen tambahan untuk kubelet guna menjaga stabilitas laptop/server host:
+kubelet-arg:
+  # Eviction threshold: otomatis menghentikan/memindahkan Pod jika sisa RAM < 500Mi
+  # atau sisa disk < 10%, agar laptop tidak hang kehabisan resource.
+  - "eviction-hard=memory.available<500Mi,nodefs.available<10%"
+  # Menyisihkan resource khusus untuk sistem operasi host (Linux)
+  - "system-reserved=cpu=500m,memory=1Gi,ephemeral-storage=2Gi"
+  # Menyisihkan resource khusus untuk komponen internal K3s/Kubernetes
+  - "kube-reserved=cpu=500m,memory=1Gi,ephemeral-storage=1Gi"

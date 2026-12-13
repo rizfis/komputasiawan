@@ -1,0 +1,73 @@
+# =========================================================================
+# 1. NAMESPACE: Ruang lingkup isolasi untuk resource database
+# =========================================================================
+apiVersion: v1                        # Versi API inti Kubernetes
+kind: Namespace                       # Jenis resource: Namespace
+metadata:                             # Metadata identitas resource
+  name: database                      # Nama namespace: 'database'
+---
+# =========================================================================
+# 2. STATEFULSET: Menjalankan MariaDB dengan identitas & storage tetap
+# =========================================================================
+apiVersion: apps/v1                   # Versi API untuk workload apps (StatefulSet/Deployment)
+kind: StatefulSet                     # Jenis resource: StatefulSet (cocok untuk database)
+metadata:                             # Metadata StatefulSet
+  name: mysql-prod                    # Nama StatefulSet
+  namespace: database                 # Ditempatkan di namespace 'database'
+spec:                                 # Spesifikasi StatefulSet
+  serviceName: "mysql-headless"       # Nama Headless Service untuk DNS Pod yang stabil
+  replicas: 1                         # Jumlah replika Pod (1 untuk single-node demo)
+  selector:                           # Pemilih Pod yang dikelola StatefulSet ini
+    matchLabels:                      # Mencocokkan label Pod
+      app: mysql-prod                 # Label target: app=mysql-prod
+  template:                           # Template blueprint Pod
+    metadata:                         # Metadata Pod
+      labels:                         # Label yang diberikan ke Pod
+        app: mysql-prod               # Label Pod: app=mysql-prod
+    spec:                             # Spesifikasi container di dalam Pod
+      containers:                     # Daftar container
+        - name: mysql                 # Nama container
+          image: mariadb:10.11        # Image Docker MariaDB versi 10.11
+          imagePullPolicy: IfNotPresent # Tarik image hanya jika belum ada di node lokal
+          env:                        # Variabel lingkungan (environment variables)
+            - name: MYSQL_ROOT_PASSWORD # Password user root MariaDB
+              value: "PasswordSuperAman2026!" # Nilai password root
+            - name: MYSQL_DATABASE    # Nama database awal yang otomatis dibuat
+              value: "akademik_core"  # Nama database: akademik_core
+          ports:                      # Daftar port yang dibuka container
+            - containerPort: 3306     # Port standar MySQL/MariaDB
+              name: mysql-port        # Nama port
+          resources:                  # Alokasi & batas resource CPU/RAM
+            requests:                 # Resource minimum yang dijamin untuk Pod
+              cpu: 200m               # 0.2 core CPU
+              memory: 512Mi           # 512 MiB RAM
+            limits:                   # Batas maksimum resource yang boleh dipakai Pod
+              cpu: 1000m              # 1 core CPU
+              memory: 2Gi             # 2 GiB RAM
+          volumeMounts:               # Pemasangan volume penyimpanan ke dalam container
+            - name: mysql-data        # Nama volume (sesuai volumeClaimTemplates)
+              mountPath: /var/lib/mysql # Direktori data MariaDB di dalam container
+  volumeClaimTemplates:               # Template PVC otomatis untuk setiap Pod StatefulSet
+    - metadata:                       # Metadata PVC
+        name: mysql-data              # Nama template volume
+      spec:                           # Spesifikasi penyimpanan
+        accessModes: [ "ReadWriteOnce" ] # Hanya bisa di-mount oleh 1 node
+        storageClassName: "local-path" # Menggunakan StorageClass bawaan K3s
+        resources:                    # Kebutuhan kapasitas disk
+          requests:                   # Permintaan ukuran disk
+            storage: 15Gi             # Kapasitas 15 GiB
+---
+# =========================================================================
+# 3. HEADLESS SERVICE: Memberikan DNS internal langsung ke Pod MariaDB
+# =========================================================================
+apiVersion: v1                        # Versi API inti Kubernetes
+kind: Service                         # Jenis resource: Service
+metadata:                             # Metadata Service
+  name: mysql-headless                # Nama Service (cocok dengan serviceName StatefulSet)
+  namespace: database                 # Berada di namespace 'database'
+spec:                                 # Spesifikasi Service
+  ports:                              # Daftar port yang diekspos
+    - port: 3306                      # Port Service 3306
+  clusterIP: None                     # None = Headless Service (tanpa IP virtual)
+  selector:                           # Mengarahkan trafik ke Pod berlabel berikut
+    app: mysql-prod                   # Target Pod: app=mysql-prod
